@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Den Wald nicht sehen — Projektion</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1c0206; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  body.nocursor { cursor: none; }
+  #hint {
+    position: fixed; left: 28px; bottom: 22px;
+    font: 11px/1.7 ui-monospace, Menlo, Consolas, monospace;
+    letter-spacing: .14em; color: rgba(255,255,255,.75);
+    text-shadow: 0 0 6px rgba(0,0,0,.6);
+    transition: opacity 1.6s; pointer-events: none; white-space: pre;
+  }
+  #hint.off { opacity: 0; }
+  #start {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    font: 300 12px/1 'Inconsolata', ui-monospace, Menlo, monospace;
+    letter-spacing: .28em; text-transform: uppercase; color: rgba(255,255,255,.8);
+    text-shadow: 0 0 8px rgba(0,0,0,.5); cursor: pointer; transition: opacity 1.4s;
+  }
+  #start.off { opacity: 0; pointer-events: none; }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inconsolata:wght@300&display=swap">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint"></div>
+<div id="start">Touch to hear</div>
+<script>
+/*
+  Den Wald nicht sehen — Projektion
+  Veresa Eybl
+
+  Nicht der Wald, sondern das Nicht-Sehen: was man sieht, wenn man im Wald
+  die Augen schließt und nur hört — und was man nie sieht, nur ahnt.
+  Vier Zustände, je 5 Minuten, 20-Minuten-Zyklus, endlos:
+
+    1 Lider      Sonne durch geschlossene Augenlider, Blattschatten, Nachbilder
+    2 Flimmern   Licht durch Laub, neongelb und -grün, Lichtflecken
+    3 Rinde      unter der Rinde: Leitbahnen, aufsteigender Saft
+    4 Myzel      im Boden: Pilzgeflecht, das im Dunkeln leuchtet
+
+  Klang: dieselbe Bibliothek und dieselben Einstellungen wie die Samen-Seiten
+  (sounds/sounds.json, shared/config.json), aber alle Klangfamilien laufen
+  nacheinander in zufälliger Reihenfolge durch. Der erste Klick startet den Ton.
+
+  Tasten:  F / Doppelklick  Vollbild
+           M                Ton aus / an
+           → / N            nächster Zustand
+           1–4              Zustand direkt wählen
+  Maus / Touch: Tippen = nächster Zustand, Doppeltippen = Vollbild
+  URL:     ?szene=2   ?seed=4f7a2c   ?dauer=180 (Sekunden pro Zustand)
+           ?fassung=1 (nur weiche Fassung)   ?fassung=2 (nur neue Fassung)
+  Ohne ?fassung wandern beide Fassungen langsam ineinander.
+*/
+{
+'use strict';
+
+const qs = new URLSearchParams(location.search);
+const TAU = Math.PI * 2;
+const FORCE_MIX = qs.has('fassung') ? Math.min(1, Math.max(0, Number(qs.get('fassung')) - 1)) : null;   // ?fassung=1 weich, ?fassung=2 neu
+
+// ── seeded random ────────────────────────────────────────────────
+function hashStr(s) { let h = 2166136261 >>> 0; for (const ch of s) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+const seed = qs.get('seed') ? hashStr(qs.get('seed')) : (Math.random() * 4294967296) >>> 0;
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const rand = mulberry32(seed);
+const R = (a, b) => a + (b - a) * rand();
+const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+
+// ── simplex noise 3D (Gustavson) ─────────────────────────────────
+const perm = new Uint8Array(512), pm12 = new Uint8Array(512);
+{ const p = new Uint8Array(256); for (let i = 0; i < 256; i++) p[i] = i;
+  for (let i = 255; i > 0; i--) { const j = (rand() * (i + 1)) | 0; const t = p[i]; p[i] = p[j]; p[j] = t; }
+  for (let i = 0; i < 512; i++) { perm[i] = p[i & 255]; pm12[i] = perm[i] % 12; } }
+const GR = new Float32Array([1,1,0,-1,1,0,1,-1,0,-1,-1,0,1,0,1,-1,0,1,1,0,-1,-1,0,-1,0,1,1,0,-1,1,0,1,-1,0,-1,-1]);
+const F3 = 1 / 3, G3 = 1 / 6;
+function noise3(x, y, z) {
+  const s = (x + y + z) * F3;
+  const i = Math.floor(x + s), j = Math.floor(y + s), k = Math.floor(z + s);
+  const t = (i + j + k) * G3;
+  const x0 = x - i + t, y0 = y - j + t, z0 = z - k + t;
+  let i1, j1, k1, i2, j2, k2;
+  if (x0 >= y0) {
+    if (y0 >= z0) { i1=1;j1=0;k1=0;i2=1;j2=1;k2=0; }
+    else if (x0 >= z0) { i1=1;j1=0;k1=0;i2=1;j2=0;k2=1; }
+    else { i1=0;j1=0;k1=1;i2=1;j2=0;k2=1; }
+  } else {
+    if (y0 < z0) { i1=0;j1=0;k1=1;i2=0;j2=1;k2=1; }
+    else if (x0 < z0) { i1=0;j1=1;k1=0;i2=0;j2=1;k2=1; }
+    else { i1=0;j1=1;k1=0;i2=1;j2=1;k2=0; }
+  }
+  const x1 = x0 - i1 + G3, y1 = y0 - j1 + G3, z1 = z0 - k1 + G3;
+  const x2 = x0 - i2 + 2*G3, y2 = y0 - j2 + 2*G3, z2 = z0 - k2 + 2*G3;
+  const x3 = x0 - 1 + 3*G3, y3 = y0 - 1 + 3*G3, z3 = z0 - 1 + 3*G3;
+  const ii = i & 255, jj = j & 255, kk = k & 255;
+  let n = 0, tt, g;
+  tt = 0.6 - x0*x0 - y0*y0 - z0*z0; if (tt > 0) { g = pm12[ii + perm[jj + perm[kk]]] * 3; tt *= tt; n += tt*tt*(GR[g]*x0 + GR[g+1]*y0 + GR[g+2]*z0); }
+  tt = 0.6 - x1*x1 - y1*y1 - z1*z1; if (tt > 0) { g = pm12[ii+i1 + perm[jj+j1 + perm[kk+k1]]] * 3; tt *= tt; n += tt*tt*(GR[g]*x1 + GR[g+1]*y1 + GR[g+2]*z1); }
+  tt = 0.6 - x2*x2 - y2*y2 - z2*z2; if (tt > 0) { g = pm12[ii+i2 + perm[jj+j2 + perm[kk+k2]]] * 3; tt *= tt; n += tt*tt*(GR[g]*x2 + GR[g+1]*y2 + GR[g+2]*z2); }
+  tt = 0.6 - x3*x3 - y3*y3 - z3*z3; if (tt > 0) { g = pm12[ii+1 + perm[jj+1 + perm[kk+1]]] * 3; tt *= tt; n += tt*tt*(GR[g]*x3 + GR[g+1]*y3 + GR[g+2]*z3); }
+  return 32 * n;
+}
+
+// ── colour ramps ─────────────────────────────────────────────────
+function ramp(stops) {
+  const c = stops.map(([p, h]) => [p, parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+  const L = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255; let k = 0;
+    while (k < c.length - 2 && x > c[k + 1][0]) k++;
+    const a = c[k], b = c[k + 1];
+    const s = smooth(a[0], b[0], x);
+    for (let j = 0; j < 3; j++) L[i * 3 + j] = a[j + 1] + (b[j + 1] - a[j + 1]) * s;
+  }
+  return L;
+}
+
+const P6 = [0, 0.22, 0.45, 0.65, 0.84, 1];
+const six = cols => cols.map((c, i) => [P6[i], c]);
+
+// film grain, laid over everything
+const grainCv = document.createElement('canvas'); grainCv.width = grainCv.height = 256;
+{ const g = grainCv.getContext('2d'), id = g.createImageData(256, 256), d = id.data;
+  for (let i = 0; i < d.length; i += 4) { const n = 128 + (rand() + rand() + rand() - 1.5) * 70; d[i] = d[i + 1] = d[i + 2] = n; d[i + 3] = 255; }
+  g.putImageData(id, 0, 0); }
+
+// ── canvas & layers ──────────────────────────────────────────────
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const grainPat = ctx.createPattern(grainCv, 'repeat');
+let W = 0, H = 0;
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function makeLayer() { const c = makeCanvas(W, H); return { c, ctx: c.getContext('2d'), w: W, h: H, S: Math.min(W, H) / 1080 }; }
+
+// trail helpers (for the mycelium): coarse fades + a sweep for 8-bit residue
+function fade(L, dt, halfLife, hz) {
+  L.facc = (L.facc || 0) + dt;
+  if (L.facc < 1 / hz) return;
+  const a = 1 - Math.pow(0.5, L.facc / halfLife);
+  L.facc = 0;
+  const c = L.ctx;
+  c.globalCompositeOperation = 'destination-out';
+  c.fillStyle = `rgba(0,0,0,${a})`;
+  c.fillRect(0, 0, L.w, L.h);
+  c.globalCompositeOperation = 'source-over';
+}
+function sweep(L) {
+  L.swc = (L.swc || 0) + 1;
+  if (L.swc % 2) return;
+  const strips = 12, sh = Math.ceil(L.h / strips);
+  const y = ((L.swc / 2) % strips) * sh, hh = Math.min(sh, L.h - y);
+  if (hh <= 0) return;
+  const id = L.ctx.getImageData(0, y, L.w, hh), d = id.data;
+  for (let i = 3; i < d.length; i += 4) { const a = d[i]; if (a > 0 && a < 26) d[i] = a > 2 ? a - 2 : 0; }
+  L.ctx.putImageData(id, 0, y);
+}
+
+// ── field scenes: a low-resolution value field, coloured through a ramp,
+//    softened and scaled up to the full projection ──────────────────
+function fieldScene(def) {
+  return {
+    name: def.name,
+    init(L, t) {
+      L.sw = 200; L.sh = Math.max(2, Math.round(200 * L.h / L.w));
+      L.small = makeCanvas(L.sw, L.sh); L.sctx = L.small.getContext('2d');
+      L.img = L.sctx.createImageData(L.sw, L.sh);
+      L.mid = makeCanvas(L.sw * 3, L.sh * 3); L.mctx = L.mid.getContext('2d');
+      L.tmp = makeCanvas(L.sw * 3, L.sh * 3); L.tctx = L.tmp.getContext('2d');
+      L.vals = new Float32Array(L.sw * L.sh);
+      L.luts = def.ramps.map(r => ramp(six(r)));
+      L.G = {}; L.k = 0;
+      if (def.init) def.init(L, t);
+      this.field(L, t);
+    },
+    field(L, t) {
+      if (def.pre) def.pre(L.G, t);
+      const d = L.img.data, luts = L.luts, nl = luts.length - 1, G = L.G, sw = L.sw;
+      // m: 0 = earlier soft version, 1 = current version; wanders over minutes
+      const m = FORCE_MIX !== null ? FORCE_MIX : smooth(-0.45, 0.45, noise3(t * 0.009, def.name.length * 3.1, 77));
+      L.m = m;
+      for (let y = 0; y < L.sh; y++) {
+        for (let x = 0; x < sw; x++) {
+          const u = x / sw * 6, v = y / sw * 6;
+          let val;
+          if (def.val0) {
+            const mm = Math.min(1, Math.max(0, m + (FORCE_MIX !== null ? 0 : 0.35 * noise3(u * 0.2, v * 0.2, t * 0.01 + 3))));
+            val = mm < 0.02 ? def.val0(u, v, t, G) : mm > 0.98 ? def.val(u, v, t, G)
+                : def.val0(u, v, t, G) * (1 - mm) + def.val(u, v, t, G) * mm;
+          } else val = def.val(u, v, t, G);
+          const i = y * sw + x;
+          L.vals[i] = val;
+          const o = ((Math.min(1, Math.max(0, val)) * 255) | 0) * 3;
+          let h = nl ? Math.min(nl - 1e-6, Math.max(0, def.hue(u, v, t, G) * nl)) : 0;
+          const a = h | 0, f = h - a, A = luts[a], B = luts[Math.min(nl, a + 1)];
+          d[i * 4]     = A[o]     + (B[o]     - A[o])     * f;
+          d[i * 4 + 1] = A[o + 1] + (B[o + 1] - A[o + 1]) * f;
+          d[i * 4 + 2] = A[o + 2] + (B[o + 2] - A[o + 2]) * f;
+          d[i * 4 + 3] = 255;
+        }
+      }
+      L.sctx.putImageData(L.img, 0, 0);
+      const mw = L.mid.width, mh = L.mid.height;
+      L.tctx.imageSmoothingQuality = 'high';
+      const blur = def.blur0 !== undefined ? def.blur0 + (def.blur - def.blur0) * L.m : (def.blur || 6);
+      L.tctx.filter = `blur(${blur.toFixed(1)}px)`;
+      L.tctx.drawImage(L.small, -6, -6, mw + 12, mh + 12);
+      L.tctx.filter = 'none';
+      L.mctx.clearRect(0, 0, mw, mh);
+      if (def.smear) {                 // directional smear, like a camera moved during exposure
+        let [ang, len] = def.smear(t, G);
+        if (def.smear0) len = def.smear0(t, G) + (len - def.smear0(t, G)) * L.m;
+        const n = 7, span = len * mw, m = span / 2 + 8;
+        const cx = Math.cos(ang), cy = Math.sin(ang);
+        for (let k = 0; k <= n; k++) {
+          const off = (k / n - 0.5) * span;
+          L.mctx.globalAlpha = 1 / (k + 1);
+          L.mctx.drawImage(L.tmp, cx * off - m, cy * off - m, mw + 2 * m, mh + 2 * m);
+        }
+        L.mctx.globalAlpha = 1;
+      } else L.mctx.drawImage(L.tmp, 0, 0);
+    },
+    step(L, t, dt) {
+      if (L.k++ % 2 === 0) this.field(L, t);
+      const c = L.ctx;
+      c.globalCompositeOperation = 'source-over';
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(L.mid, 0, 0, L.w, L.h);
+      if (def.step) def.step(L, t, dt);
+      c.globalCompositeOperation = 'source-over';
+      c.globalAlpha = 1;
+    },
+  };
+}
+function sample(L, x, y) {   // field value at a position in layer pixels
+  const ix = Math.min(L.sw - 1, Math.max(0, (x / L.w * L.sw) | 0));
+  const iy = Math.min(L.sh - 1, Math.max(0, (y / L.h * L.sh) | 0));
+  return L.vals[iy * L.sw + ix];
+}
+
+// ── 1 · Lider ────────────────────────────────────────────────────
+// sun through closed eyelids: red-orange glow, the faint web of vessels,
+// leaf shadows passing over, and complementary afterimages drifting
+const Lider = fieldScene({
+  name: 'Lider',
+  ramps: [
+    ['#1e0616', '#5e1438', '#b23a6a', '#e2789e', '#f2bcd2', '#fbeaf0'],   // rosé, lavender light
+    ['#1c0408', '#6a0c14', '#c22a1e', '#f0602a', '#f8a860', '#fbe2c0'],   // blood red, orange
+    ['#1c0c04', '#5a2a0c', '#b0601a', '#e0a03a', '#f2d27a', '#fbf2d8'],   // amber, honey
+  ],
+  val0(u, v, t, G) {
+    let x = 0.62 + 0.13 * noise3(u * 0.45, v * 0.45, t * 0.05) + G.breath;
+    x -= 0.26 * smooth(-0.35, 0.6, noise3(u * 0.55 + G.wind * 0.6, v * 0.55, t * 0.08));
+    const r = 1 - Math.abs(noise3(u * 2.6, v * 2.6, 5.5));
+    return x - 0.05 * smooth(0.88, 0.99, r);
+  },
+  blur0: 12, smear0: () => 0.09,
+  blur: 8,
+  hue(u, v, t) { return 0.5 + 0.75 * noise3(u * 0.3 + noise3(u * 0.5, v * 0.5, 3) * 0.6, v * 0.3, t * 0.02 + 50); },
+  smear(t) { return [0.5 + noise3(0, t * 0.02, 8) * 0.9, 0.07 + 0.04 * noise3(1, t * 0.03, 8)]; },
+  pre(G, t) { G.wind = noise3(0.3, t * 0.04, 1) * 1.5 + t * 0.03; G.breath = 0.05 * Math.sin(t * 0.23); },
+  val(u, v, t, G) {
+    const U = u + noise3(u * 0.4, v * 0.4, t * 0.03 + 11) * 1.4;
+    const V = v + noise3(u * 0.4 + 5, v * 0.4, t * 0.03 + 17) * 1.4;
+    let x = 0.6 + 0.16 * noise3(U * 0.35, V * 0.35, t * 0.04) + G.breath;
+    const detail = smooth(-0.3, 0.6, noise3(u * 0.22, v * 0.22, t * 0.015 + 30));
+    const sc = 0.45 + 1.1 * detail;
+    x -= (0.14 + 0.24 * detail) * smooth(-0.3, 0.55, noise3(U * sc + G.wind * 0.6, V * sc, t * 0.08));
+    const r = 1 - Math.abs(noise3(u * 2.6, v * 2.6, 5.5));
+    x -= 0.05 * smooth(0.88, 0.99, r);
+    return x;
+  },
+  init(L) {
+    L.ph = [];
+    for (let i = 0; i < 5; i++) L.ph.push(this.spot(L, R(0, 20)));
+  },
+  spot(L, age = 0) {
+    const cols = ['32,224,192', '90,255,122', '160,112,255'];
+    return { x: R(0.1, 0.9) * L.w, y: R(0.1, 0.9) * L.h, r: R(90, 300) * L.S, age, max: R(14, 30),
+             col: cols[(rand() * cols.length) | 0], vx: R(-6, 6) * L.S, vy: R(-4, 4) * L.S };
+  },
+  step(L, t, dt) {
+    const c = L.ctx;
+    c.globalCompositeOperation = 'screen';
+    for (let i = 0; i < L.ph.length; i++) {
+      const p = L.ph[i];
+      p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.age > p.max) { L.ph[i] = Lider.spot(L); continue; }
+      const a = Math.sin(Math.PI * p.age / p.max) * 0.14;
+      const g = c.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+      g.addColorStop(0, `rgba(${p.col},${a})`);
+      g.addColorStop(0.55, `rgba(${p.col},${a * 0.45})`);
+      g.addColorStop(1, `rgba(${p.col},0)`);
+      c.fillStyle = g;
+      c.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+    }
+  },
+});
+Lider.spot = (L, age) => Lider._spot(L, age);
+
+// ── 2 · Flimmern ─────────────────────────────────────────────────
+// sunlight through moving leaves: neon green and yellow, with glints
+// opening into out-of-focus discs where the light breaks through
+const Flimmern = fieldScene({
+  name: 'Flimmern',
+  ramps: [
+    ['#0a1224', '#20345e', '#4e68b4', '#8ea0e6', '#cdd0f6', '#f4f2fc'],   // sky-blue, lavender
+    ['#08180c', '#1e4a1e', '#4f9a2a', '#b4e43e', '#e6f48e', '#fbfbe6'],   // leaf green, lime
+    ['#14140a', '#3e4216', '#8a8a26', '#d0b844', '#f0dc96', '#fdf6e2'],   // olive, ochre
+  ],
+  val0(u, v, t, G) {
+    const canopy = noise3(u * 0.9 + G.gust, v * 0.9, t * 0.14) * 0.65 + noise3(u * 2.2 + G.gust * 1.6, v * 2.2, t * 0.5) * 0.35;
+    const light = smooth(-0.2, 0.5, canopy);
+    const hf = noise3(u * 2.6 + G.gust * 2, v * 2.6, t * 1.8);
+    return 0.26 + 0.6 * light + 0.18 * smooth(0.25, 0.7, hf) * light;
+  },
+  blur0: 9, smear0: () => 0.13,
+  blur: 6,
+  hue(u, v, t) { return 0.5 + 0.8 * noise3(u * 0.35 + noise3(u * 0.6, v * 0.6, 7) * 0.7, v * 0.35, t * 0.025 + 50); },
+  smear(t, G) { return [G.ang, 0.04 + 0.06 * (noise3(2, t * 0.04, 9) + 1) / 2]; },
+  pre(G, t) {
+    G.gust = noise3(0, t * 0.07, 3) * 1.2 + t * 0.02;
+    G.ang = -0.35 + noise3(0, t * 0.03, 9) * 1.1;
+    G.ca = Math.cos(G.ang); G.sa = Math.sin(G.ang);
+  },
+  val(u, v, t, G) {
+    const wu = u + noise3(u * 0.5, v * 0.5, t * 0.02 + 21) * 1.0 + noise3(u * 1.3, v * 1.3, 4) * 0.35;
+    const wv = v + noise3(u * 0.5 + 9, v * 0.5, t * 0.02 + 23) * 1.0 + noise3(u * 1.3 + 3, v * 1.3, 4) * 0.35;
+    const a = (wu * G.ca + wv * G.sa) * 0.6, b = (-wu * G.sa + wv * G.ca) * 1.1;
+    const canopy = noise3(a + G.gust, b, t * 0.14) * 0.65 + noise3(a * 2.4 + G.gust * 1.6, b * 2.4, t * 0.5) * 0.35;
+    const clearing = smooth(-0.45, 0.5, noise3(u * 0.2, v * 0.2, t * 0.015 + 70));
+    const light = smooth(0.0, 0.38, canopy) * (0.45 + 0.55 * clearing);
+    const hf = noise3(a * 3 + G.gust * 2, b * 3, t * 1.8);
+    return 0.16 + 0.7 * light + 0.2 * smooth(0.2, 0.6, hf) * light;
+  },
+  init(L) {
+    L.bk = [];
+    for (let i = 0; i < 26; i++) L.bk.push({ x: R(0, L.w), y: R(0, L.h), r: R(18, 70) * L.S, ph: R(0, TAU), sp: R(1.5, 4) });
+  },
+  step(L, t, dt) {
+    const c = L.ctx, drift = noise3(0, t * 0.07, 3) * 14 * L.S;
+    c.globalCompositeOperation = 'screen';
+    for (const b of L.bk) {
+      b.x += drift * dt * 0.6; b.y += Math.sin(t * 0.3 + b.ph) * 3 * L.S * dt;
+      if (b.x > L.w + b.r) b.x = -b.r; if (b.x < -b.r) b.x = L.w + b.r;
+      const lit = sample(L, b.x, b.y);
+      const a = smooth(0.55, 0.85, lit) * (0.35 + 0.3 * Math.sin(t * b.sp + b.ph));
+      if (a <= 0.01) continue;
+      c.fillStyle = `rgba(250,246,255,${a * 0.35})`;
+      c.beginPath(); c.arc(b.x, b.y, b.r, 0, TAU); c.fill();
+      c.lineWidth = Math.max(1, 2 * L.S);
+      c.strokeStyle = `rgba(250,248,255,${a * 0.5})`;
+      c.stroke();
+    }
+  },
+});
+
+// ── 3 · Rinde ────────────────────────────────────────────────────
+// beneath the bark: vertical channels, sap rising in slow pulses
+const Rinde = fieldScene({
+  name: 'Rinde',
+  ramps: [
+    ['#0c0610', '#2e1638', '#6a3a78', '#a878b0', '#d6b8dc', '#f6eef8'],   // violet
+    ['#0e0403', '#3a1208', '#8f3313', '#d8641e', '#f4ac5a', '#fbecd0'],   // amber, ember
+    ['#140408', '#4a1020', '#a83448', '#e07a84', '#f4bcc0', '#fdecea'],   // rose
+  ],
+  val0(u, v, t) {
+    const warp = noise3(u * 0.6, v * 0.3, t * 0.02) * 0.8;
+    const n = noise3(u * 4.5 + warp, v * 0.5 + t * 0.06, t * 0.02);
+    let ridge = 1 - Math.abs(n); ridge *= ridge; ridge *= ridge;
+    const pulse = 0.5 + 0.5 * Math.sin(v * 5 + t * 0.9 + n * 4);
+    const base = 0.08 + 0.1 * (noise3(u * 0.7, v * 0.7, t * 0.03) + 1) / 2;
+    return base + 0.55 * ridge + 0.3 * ridge * pulse;
+  },
+  blur0: 4, smear0: () => 0.06,
+  blur: 1.5,
+  hue(u, v, t) { return 0.5 + 0.75 * noise3(u * 0.5, v * 0.18, t * 0.02 + 50); },
+  smear() { return [Math.PI / 2, 0.015]; },
+  val(u, v, t) {
+    const freq = 2.2 + 3.4 * smooth(-0.5, 0.5, noise3(u * 0.18, v * 0.1, 4.4));
+    const warp = noise3(u * 0.6, v * 0.3, t * 0.02) * 0.8 + noise3(u * 1.8, v * 0.9, t * 0.03 + 2) * 0.25;
+    const kx = noise3(u * 0.7, v * 0.7, 9.1), knot = smooth(0.35, 0.7, kx);
+    const bend = knot * 1.6 * noise3(u * 1.2, v * 1.2, 9.7);
+    const n = noise3(u * freq + warp + bend, v * 0.5 + t * 0.06, t * 0.02);
+    let ridge = 1 - Math.abs(n); ridge *= ridge; ridge *= ridge;
+    const strength = 0.45 + 0.55 * (noise3(u * freq * 0.4, 1.7, t * 0.01) + 1) / 2;
+    const pulse = 0.5 + 0.5 * Math.sin(v * 5 + t * 0.9 + n * 4);
+    const base = 0.06 + 0.12 * (noise3(u * 0.7, v * 0.7, t * 0.03) + 1) / 2 + 0.12 * knot;
+    return base + (0.5 * ridge + 0.3 * ridge * pulse) * strength;
+  },
+});
+
+// ── 4 · Myzel ────────────────────────────────────────────────────
+// in the soil: a dark violet ground and fungal threads that grow,
+// branch and glow, then fade back into it
+const MYC = ['109,255,224', '208,140,255', '150,200,255'];
+const Myzel = fieldScene({
+  name: 'Myzel',
+  ramps: [
+    ['#010607', '#04161c', '#0a2e36', '#14505a', '#1e6670', '#2a7a80'],   // deep teal
+    ['#020107', '#0d0622', '#22104a', '#34196a', '#44207c', '#542a8a'],   // violet
+  ],
+  val0(u, v, t) { return 0.35 + 0.35 * noise3(u * 0.7, v * 0.7, t * 0.03) + 0.15 * noise3(u * 2, v * 2, t * 0.05); },
+  blur0: 8,
+  blur: 1.2,
+  hue(u, v, t) { return 0.5 + 0.7 * noise3(u * 0.3, v * 0.3, t * 0.02 + 50); },
+  val(u, v, t) {
+    let x = 0.38 + 0.28 * noise3(u * 0.6, v * 0.6, t * 0.02);
+    x -= 0.3 * smooth(0.15, 0.6, noise3(u * 1.4, v * 1.4, 5.3));
+    x += 0.14 * noise3(u * 6, v * 6, 1.1) + 0.07 * noise3(u * 13, v * 13, 2.2);
+    const net = 1 - Math.abs(noise3(u * 2.2, v * 2.2, t * 0.01 + 8));
+    x += 0.22 * Math.pow(net, 8);
+    return x;
+  },
+  init(L) {
+    const c = makeCanvas(L.w, L.h);
+    L.tr = { c, ctx: c.getContext('2d'), w: L.w, h: L.h };
+    L.tips = []; L.seeds = []; L.timer = 0; L.id = 0;
+    for (let i = 0; i < 6; i++) myzelRoot(L, R(0, 3));
+  },
+  step(L, t, dt) {
+    const tr = L.tr, c = tr.ctx, S = L.S, f = dt * 60;
+    fade(tr, dt, 12, 3);
+    L.timer -= dt;
+    if (L.timer < 0) { if (L.tips.length < 360 && L.seeds.length < 18) myzelRoot(L, 0); L.timer = R(1.2, 3.5); }
+    // light points: fade in, then release their threads
+    for (const sd of L.seeds) {
+      sd.age += dt;
+      if (!sd.spawned && sd.age > sd.fadeIn * 0.75) {
+        sd.spawned = true;
+        const a0 = R(0, TAU);
+        for (let k = 0; k < sd.n; k++)
+          L.tips.push({ x: sd.x, y: sd.y, a: a0 + k * TAU / sd.n + R(-0.4, 0.4), w: sd.w * R(0.8, 1.1), col: sd.col, id: L.id++ });
+      }
+    }
+    L.seeds = L.seeds.filter(sd => sd.age < sd.life);
+    c.lineCap = 'round';
+    const next = [];
+    for (const p of L.tips) {
+      const n = noise3(p.x * 0.004 / S, p.y * 0.004 / S, t * 0.05 + p.id * 0.37);
+      p.a += n * 0.02 * f;
+      const sp = 0.9 * S * f;
+      const nx = p.x + Math.cos(p.a) * sp, ny = p.y + Math.sin(p.a) * sp;
+      c.strokeStyle = `rgba(${p.col},0.07)`; c.lineWidth = p.w * 5;
+      c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(nx, ny); c.stroke();
+      c.strokeStyle = `rgba(${p.col},0.9)`; c.lineWidth = p.w;
+      c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(nx, ny); c.stroke();
+      p.x = nx; p.y = ny; p.w *= Math.pow(0.9982, f);
+      if (p.w > 0.5 * S && rand() < 0.012 * f && L.tips.length + next.length < 520) {
+        const b = R(0.4, 1.1) * (rand() < 0.5 ? -1 : 1);
+        next.push({ x: p.x, y: p.y, a: p.a + b, w: p.w * R(0.65, 0.85), col: p.col, id: L.id++ });
+      }
+      const out = nx < -40 || ny < -40 || nx > L.w + 40 || ny > L.h + 40;
+      if (p.w < 0.3 * S || out) {
+        if (!out && rand() < 0.4) {
+          c.fillStyle = `rgba(${p.col},0.8)`;
+          c.beginPath(); c.arc(p.x, p.y, R(1.2, 3) * S, 0, TAU); c.fill();
+        }
+      } else next.push(p);
+    }
+    L.tips = next;
+    sweep(tr);
+    const lc = L.ctx;
+    lc.globalCompositeOperation = 'lighter';
+    lc.drawImage(tr.c, 0, 0);
+    for (const sd of L.seeds) {
+      const I = sd.I * smooth(0, sd.fadeIn, sd.age) * (1 - smooth(sd.life - 10, sd.life, sd.age))
+              * (0.85 + 0.15 * Math.sin(t * 1.4 + sd.ph));
+      if (I <= 0.01) continue;
+      const R7 = sd.r * 9, g = lc.createRadialGradient(sd.x, sd.y, 0, sd.x, sd.y, R7);
+      g.addColorStop(0, `rgba(255,255,255,${I})`);
+      g.addColorStop(0.06, `rgba(255,255,255,${I * 0.8})`);
+      g.addColorStop(0.12, `rgba(${sd.col},${I * 0.75})`);
+      g.addColorStop(0.35, `rgba(${sd.col},${I * 0.22})`);
+      g.addColorStop(1, `rgba(${sd.col},0)`);
+      lc.fillStyle = g;
+      lc.fillRect(sd.x - R7, sd.y - R7, R7 * 2, R7 * 2);
+    }
+  },
+});
+function myzelRoot(L, age) {
+  // a light point that slowly fades in; its threads grow out of it once it is bright
+  const S = L.S, big = rand() < 0.25;
+  const r = (big ? R(8, 13) : R(3, 6)) * S;
+  L.seeds.push({
+    x: R(0.06, 0.94) * L.w, y: R(0.06, 0.94) * L.h, r,
+    I: big ? R(0.75, 1) : R(0.35, 0.7),
+    col: MYC[(rand() * MYC.length) | 0],
+    w: (big ? R(2.4, 4) : R(0.7, 1.6)) * S,
+    n: big ? 3 + ((rand() * 3) | 0) : 2 + ((rand() * 2) | 0),
+    fadeIn: R(2.5, 6), life: R(30, 55), age, ph: R(0, TAU), spawned: false,
+  });
+}
+
+// ── afterimage spots need a helper outside the definition object ──
+Lider._spot = (L, age = 0) => {
+  const cols = ['32,224,192', '90,255,122', '160,112,255'];
+  return { x: R(0.1, 0.9) * L.w, y: R(0.1, 0.9) * L.h, r: R(90, 300) * L.S, age, max: R(14, 30),
+           col: cols[(rand() * cols.length) | 0], vx: R(-6, 6) * L.S, vy: R(-4, 4) * L.S };
+};
+
+// ── sequencing ───────────────────────────────────────────────────
+const SCENES = [Lider, Flimmern, Rinde, Myzel];
+const DUR = Math.max(30, Number(qs.get('dauer')) || 300);
+const FADE = Math.min(24, DUR * 0.2);
+let T = 0, last = performance.now();
+let cur = null, nxt = null, fadeT = 0, fadeLen = FADE, sceneT = 0;
+
+function activate(i) { const L = makeLayer(); SCENES[i].init(L, T); return { i, L }; }
+function goTo(i, len) {
+  if (nxt) { cur = nxt; nxt = null; }
+  nxt = activate(i); fadeT = 0; fadeLen = len;
+  showHint(SCENES[i].name, 3000);
+}
+function resize() {
+  W = cv.width = window.innerWidth;
+  H = cv.height = window.innerHeight;
+  const i = cur ? (nxt ? nxt.i : cur.i) : (Math.max(1, Math.min(4, Number(qs.get('szene')) || 1)) - 1);
+  cur = activate(i); nxt = null; sceneT = 0;
+}
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  T += dt; sceneT += dt;
+  if (!nxt && sceneT > DUR - FADE) { nxt = activate((cur.i + 1) % SCENES.length); fadeT = 0; fadeLen = FADE; }
+  SCENES[cur.i].step(cur.L, T, dt);
+  let f = 0;
+  if (nxt) {
+    SCENES[nxt.i].step(nxt.L, T, dt);
+    fadeT += dt;
+    f = smooth(0, 1, fadeT / fadeLen);
+    if (fadeT >= fadeLen) { cur = nxt; nxt = null; sceneT = 0; f = 0; }
+  }
+  ctx.globalAlpha = 1;
+  ctx.drawImage(cur.L.c, 0, 0);
+  if (nxt) { ctx.globalAlpha = f; ctx.drawImage(nxt.L.c, 0, 0); ctx.globalAlpha = 1; }
+  ctx.globalCompositeOperation = 'overlay';
+  ctx.globalAlpha = 0.16;
+  ctx.setTransform(1, 0, 0, 1, (rand() * 256) | 0, (rand() * 256) | 0);
+  ctx.fillStyle = grainPat;
+  ctx.fillRect(-256, -256, W + 512, H + 512);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  requestAnimationFrame(frame);
+}
+
+// ── sound: the whole library, one family after another ───────────
+// Same rules as the pendant pages (shared/experience.js): families come from
+// the file names in sounds.json, loops repeat until minPlaySeconds, clips
+// crossfade over crossfadeSeconds. Here every family takes its turn.
+const SOUND_BASE = '../../sounds/';
+const ACFG = { minPlaySeconds: 90, crossfadeSeconds: 3 };
+let FAMS = [], order = [], opos = 0, lastFam = null;
+let actx = null, master = null, active = null, handover = null;
+let soundReady = false, soundStarted = false, muted = false, fails = 0;
+
+function buildFamilies(names) {
+  const map = new Map();
+  for (const name of names) {
+    let stem = name.replace(/\.mp3$/i, '').replace(/_(\d+)$/, '');
+    const loops = /_loop$/.test(stem);
+    stem = stem.replace(/_loop$/, '');
+    const key = stem + (loops ? '|loop' : '');
+    if (!map.has(key)) map.set(key, { stem, loops, files: [] });
+    map.get(key).files.push(name);
+  }
+  return [...map.values()];
+}
+function shuffledAll(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function nextFam() {
+  if (opos >= order.length) {
+    order = shuffledAll(FAMS); opos = 0;
+    if (order.length > 1 && order[0] === lastFam) order.push(order.shift());
+  }
+  return (lastFam = order[opos++]);
+}
+const pickFile = fam => fam.files[Math.floor(Math.random() * fam.files.length)];
+
+// small cache: decoded audio is large, so keep only the last few clips
+const cache = new Map();
+async function loadBuffer(file) {
+  if (cache.has(file)) return cache.get(file);
+  const p = fetch(SOUND_BASE + encodeURIComponent(file))
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(b => actx.decodeAudioData(b));
+  cache.set(file, p);
+  if (cache.size > 6) cache.delete(cache.keys().next().value);
+  p.catch(() => cache.delete(file));
+  return p;
+}
+
+let upcoming = null;   // the next clip, fetched while the current one plays
+function prepareNext() { const fam = nextFam(), file = pickFile(fam); upcoming = { fam, file, buf: loadBuffer(file) }; }
+
+async function playNext(first) {
+  if (!upcoming) prepareNext();
+  const { fam, file, buf: bufP } = upcoming;
+  upcoming = null;
+  let buf;
+  try { buf = await bufP; fails = 0; }
+  catch (e) {
+    console.warn('Klang nicht geladen:', file, e);
+    if (++fails > 8) return;              // offline: give up quietly, the image keeps running
+    clearTimeout(handover); handover = setTimeout(() => playNext(first), 1500);
+    return;
+  }
+  const fade = Math.min(ACFG.crossfadeSeconds, buf.duration / 2);
+  const passes = fam.loops ? Math.max(1, Math.ceil(ACFG.minPlaySeconds / buf.duration)) : 1;
+  const playFor = passes * buf.duration;
+  const now = actx.currentTime;
+  const g = actx.createGain();
+  g.connect(master);
+  g.gain.setValueAtTime(first ? 1 : 0, now);
+  if (!first) g.gain.linearRampToValueAtTime(1, now + fade);
+  const src = actx.createBufferSource();
+  src.buffer = buf; src.loop = fam.loops; src.connect(g);
+  src.start(now); src.stop(now + playFor + fade);
+  if (active) {
+    const og = active.gain.gain;
+    og.cancelScheduledValues(now); og.setValueAtTime(og.value, now); og.linearRampToValueAtTime(0, now + fade);
+  }
+  active = { src, gain: g };
+  prepareNext();
+  clearTimeout(handover);
+  handover = setTimeout(() => playNext(false), Math.max(500, (playFor - fade) * 1000));
+}
+
+Promise.all([
+  fetch('../../shared/config.json').then(r => r.json()).catch(() => ({})),
+  fetch(SOUND_BASE + 'sounds.json').then(r => r.json()).catch(() => []),
+]).then(([cfg, list]) => {
+  for (const k of Object.keys(ACFG)) if (typeof cfg[k] === 'number' && cfg[k] >= 0) ACFG[k] = cfg[k];
+  if (Array.isArray(list) && list.length) { FAMS = buildFamilies(list); soundReady = true; }
+});
+
+async function startSound() {
+  if (soundStarted || !soundReady) return;
+  soundStarted = true;
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') await actx.resume();
+  master = actx.createGain(); master.connect(actx.destination);
+  playNext(true);
+}
+function toggleMute() {
+  if (!master) return;
+  muted = !muted;
+  master.gain.setTargetAtTime(muted ? 0 : 1, actx.currentTime, 0.3);
+  showHint(muted ? 'Ton aus' : 'Ton an', 2000);
+}
+const startEl = document.getElementById('start');
+function firstTouch() {
+  if (soundStarted || !soundReady) return false;
+  startSound();
+  startEl.classList.add('off');
+  return true;
+}
+startEl.addEventListener('click', e => { e.stopPropagation(); firstTouch(); });
+
+// ── interface: almost none ───────────────────────────────────────
+const hint = document.getElementById('hint');
+const HELP = matchMedia('(pointer: coarse)').matches
+  ? 'Tippen  nächster Zustand     Doppeltippen  Vollbild'
+  : 'F  Vollbild     M  Ton     →  nächster Zustand     1–4  Zustand wählen';
+let hintTimer = 0;
+function showHint(text, ms) {
+  hint.textContent = text; hint.classList.remove('off');
+  clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.classList.add('off'), ms);
+}
+function fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+let cursorTimer = 0;
+window.addEventListener('mousemove', () => {
+  document.body.classList.remove('nocursor');
+  clearTimeout(cursorTimer); cursorTimer = setTimeout(() => document.body.classList.add('nocursor'), 2500);
+});
+let tapTimer = 0;
+window.addEventListener('click', () => {
+  if (firstTouch()) return;
+  clearTimeout(tapTimer);
+  tapTimer = setTimeout(() => goTo(((nxt || cur).i + 1) % SCENES.length, 6), 300);
+});
+window.addEventListener('dblclick', () => { clearTimeout(tapTimer); fullscreen(); });
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (!soundStarted) firstTouch();
+  if (k === 'm') toggleMute();
+  else if (k === 'f') fullscreen();
+  else if (k === 'arrowright' || k === 'n') goTo(((nxt || cur).i + 1) % SCENES.length, 6);
+  else if (k >= '1' && k <= '4') goTo(Number(k) - 1, 6);
+  else if (k === 'h' || k === '?') showHint(HELP, 5000);
+});
+
+async function wake() { try { await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake(); });
+wake();
+
+let rt = 0;
+window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(resize, 250); });
+resize();
+showHint(HELP, 8000);
+cursorTimer = setTimeout(() => document.body.classList.add('nocursor'), 2500);
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

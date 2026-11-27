@@ -23,7 +23,11 @@
     text-shadow: 0 0 8px rgba(0,0,0,.5); cursor: pointer; transition: opacity 1.4s;
   }
   #start.off { opacity: 0; pointer-events: none; }
-  #video { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity 3s; pointer-events: none; }
+  #video { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 2; }
+  #black { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity 4s ease-in-out; pointer-events: none; z-index: 3; }
+  #black.on { opacity: 1; }
+  #hint { z-index: 5; }
+  #start { z-index: 6; }
   #video.on { opacity: 1; }
   #video video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 </style>
@@ -33,6 +37,7 @@
 <canvas id="c"></canvas>
 <div id="hint"></div>
 <div id="video"><video id="vid" src="skindeep.mp4" preload="auto" playsinline></video></div>
+<div id="black"></div>
 <div id="start">Touch to hear</div>
 <script>
 /*
@@ -50,6 +55,7 @@
 
   Fassung für die Galerie V&V: vier Zustände zu je 3 Minuten, danach das Video
   SKINDEEP (skindeep.mp4 im selben Ordner, 1:41, mit eigenem Ton), dann wieder von vorne.
+  Übergänge laufen über Schwarz: abblenden, kurz schwarz, aufblenden.
   Während des Videos werden die Waldklänge ausgeblendet.
   Taste V spielt das Video sofort; Tippen während des Videos überspringt es.
   Tippen / → schaltet weiter: Lider → Flimmern → Rinde → Myzel → Video → Lider.
@@ -522,7 +528,7 @@ let cur = null, nxt = null, fadeT = 0, fadeLen = FADE, sceneT = 0;
 
 function activate(i) { const L = makeLayer(); SCENES[i].init(L, T); return { i, L }; }
 function goTo(i, len) {
-  if (videoPhase) endVideo();
+  cancelVideo();
   if (nxt) { cur = nxt; nxt = null; }
   nxt = activate(i); fadeT = 0; fadeLen = len;
   showHint(SCENES[i].name, 3000);
@@ -537,7 +543,7 @@ function resize() {
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   T += dt; sceneT += dt;
-  if (!nxt && !videoPhase && sceneT > DUR - FADE) {
+  if (!nxt && !videoBusy && sceneT > DUR - FADE) {
     if (cur.i === VIDEO_AFTER && videoReady) { if (sceneT > DUR) startVideo(); }
     else { nxt = activate((cur.i + 1) % SCENES.length); fadeT = 0; fadeLen = FADE; }
   }
@@ -692,30 +698,59 @@ vid.addEventListener('loadeddata', () => { videoReady = true; });
 vid.addEventListener('ended', () => endVideo());
 vid.addEventListener('error', () => { videoReady = false; console.warn('Video nicht geladen: skindeep.mp4'); });
 
-function forestVolume(v) { if (master) master.gain.setTargetAtTime(muted ? 0 : v, actx.currentTime, 0.8); }
+function forestVolume(v, slow) {
+  if (master) master.gain.setTargetAtTime(muted ? 0 : v, actx.currentTime, slow || 0.8);
+}
+
+// Transitions go through black: fade down, hold, fade up.
+const blackEl = document.getElementById('black');
+function black(on, secs) { blackEl.style.transitionDuration = secs + 's'; blackEl.classList.toggle('on', on); }
+let steps = [];
+function later(f, ms) { steps.push(setTimeout(f, ms)); }
+function clearLater() { steps.forEach(clearTimeout); steps = []; }
+let videoBusy = false;    // true from the first fade to black until the Lider are back
 
 function startVideo() {
-  if (videoPhase || !videoReady) return;
-  videoPhase = true;
-  forestVolume(0);
-  videoEl.classList.add('on');
-  vid.currentTime = 0;
-  vid.muted = muted;
-  vid.play().catch(() => {                // sound not allowed: play silently, forest stays audible
-    vid.muted = true; forestVolume(1);
-    vid.play().catch(() => endVideo());
-  });
+  if (videoBusy || !videoReady) return;
+  videoBusy = videoPhase = true;
+  clearLater();
+  black(true, 4);                       // Myzel fades to black
+  forestVolume(0, 1.3);                 // forest sound follows the image down
+  later(() => {                         // after 4 s down + 1.5 s of black
+    videoEl.classList.add('on');
+    vid.currentTime = 0;
+    vid.muted = muted;
+    vid.play().catch(() => {            // sound not allowed: play silently, forest stays audible
+      vid.muted = true; forestVolume(1, 1.3);
+      vid.play().catch(() => endVideo());
+    });
+    later(() => black(false, 3), 250);  // video fades up
+  }, 5500);
   clearTimeout(videoGuard);
-  videoGuard = setTimeout(endVideo, ((vid.duration || VIDEO_SECONDS) + 15) * 1000);
+  videoGuard = setTimeout(endVideo, ((vid.duration || VIDEO_SECONDS) + 25) * 1000);
 }
 function endVideo() {
   if (!videoPhase) return;
   videoPhase = false;
-  clearTimeout(videoGuard);
-  cur = activate(0); nxt = null; sceneT = 0;   // Lider wait behind the video
-  forestVolume(1);
-  videoEl.classList.remove('on');
-  setTimeout(() => { if (!videoPhase) vid.pause(); }, 3200);
+  clearLater(); clearTimeout(videoGuard);
+  black(true, 2.5);                     // video to black (it already ends on black)
+  later(() => {
+    videoEl.classList.remove('on');
+    vid.pause();
+    cur = activate(0); nxt = null; sceneT = 0;   // Lider, waiting behind the black
+    later(() => {
+      black(false, 5);                  // Lider rise slowly out of the dark
+      forestVolume(1, 2);
+      later(() => { videoBusy = false; }, 5000);
+    }, 1200);
+  }, 2700);
+}
+function cancelVideo() {                // for jumping to a state directly (keys 1–4)
+  if (!videoBusy) return;
+  clearLater(); clearTimeout(videoGuard);
+  videoBusy = videoPhase = false;
+  vid.pause(); videoEl.classList.remove('on');
+  black(false, 1); forestVolume(1);
 }
 
 // tap / arrow: Lider → Flimmern → Rinde → Myzel → Video → Lider
@@ -728,7 +763,7 @@ function stepForward() {
 // ── interface: almost none ───────────────────────────────────────
 const hint = document.getElementById('hint');
 const HELP = matchMedia('(pointer: coarse)').matches
-  ? 'Tippen weiter  Doppeltippen Vollbild'
+  ? 'Tippen  weiter (nach dem Myzel: Video)     Doppeltippen  Vollbild'
   : 'F  Vollbild     M  Ton     V  Video     →  nächster Zustand     1–4  Zustand wählen';
 let hintTimer = 0;
 function showHint(text, ms) {
@@ -747,7 +782,7 @@ window.addEventListener('mousemove', () => {
 let tapTimer = 0;
 window.addEventListener('click', () => {
   if (firstTouch()) return;
-  if (videoPhase) { endVideo(); return; }
+  if (videoBusy) { endVideo(); return; }
   clearTimeout(tapTimer);
   tapTimer = setTimeout(stepForward, 300);
 });
@@ -755,7 +790,7 @@ window.addEventListener('dblclick', () => { clearTimeout(tapTimer); fullscreen()
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (!soundStarted) firstTouch();
-  if (k === 'm') { toggleMute(); vid.muted = muted; if (videoPhase && !vid.muted) forestVolume(0); }
+  if (k === 'm') { toggleMute(); vid.muted = muted; if (videoBusy && !vid.muted) forestVolume(0); }
   else if (k === 'v') startVideo();
   else if (k === 'f') fullscreen();
   else if (k === 'arrowright' || k === 'n') stepForward();

@@ -49,22 +49,18 @@
   <!-- ───────────────────────────────────────────────────────────────────────
        SPECIMEN LIST
 
-       During the exhibition the names are plain text: the pendant pages can
-       only be reached by tapping a physical specimen.
+       The names are loaded from specimens.json — edit that one file to add or
+       remove a seed; this page updates itself. The test seed and any you don't
+       want shown simply aren't listed there.
 
-       Afterwards, wrap each name in a link to open the archive:
-           <li><a href="seed-1b068c/">seed-1b068c</a></li>
+       During the exhibition the names are plain text: the pendant pages can
+       only be reached by tapping a physical specimen. Afterwards, set
+       LINKED = true in the script below to open each pendant's archive page.
   ──────────────────────────────────────────────────────────────────────── -->
 
   <section class="specimens">
     <h2>Exemplare / Specimens</h2>
-    <ul>
-      <li>seed-1b068c</li>
-      <li>seed-02e8f8</li>
-      <li>seed-bf03e9</li>
-      <li>seed-5e20ee</li>
-      <li>seed-55f085</li>
-    </ul>
+    <ul id="specimen-list"></ul>
   </section>
 
   <footer>
@@ -73,6 +69,33 @@
   </footer>
 
 </div>
+
+<script>
+  // Specimen list — loaded from specimens.json so the roster lives in one place.
+  // Edit that file to add or remove a seed; this page follows.
+  // During the exhibition the names are plain text. After it, set LINKED = true
+  // to turn each into a link to its archive page.
+  const LINKED = false;
+  fetch('specimens.json')
+    .then(r => r.json())
+    .then(seeds => {
+      const ul = document.getElementById('specimen-list');
+      ul.innerHTML = '';
+      for (const s of seeds) {
+        const li = document.createElement('li');
+        if (LINKED) {
+          const a = document.createElement('a');
+          a.href = s + '/';
+          a.textContent = s;
+          li.appendChild(a);
+        } else {
+          li.textContent = s;
+        }
+        ul.appendChild(li);
+      }
+    })
+    .catch(() => { /* leave the list empty if it can't load */ });
+</script>
 
 </body>
 </html>

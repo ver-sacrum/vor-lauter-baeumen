@@ -25,16 +25,14 @@
   #start.off { opacity: 0; pointer-events: none; }
   #video { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity 3s; pointer-events: none; }
   #video.on { opacity: 1; }
-  #video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #video video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inconsolata:wght@300&display=swap">
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="hint"></div>
-<div id="video"><iframe id="vimeo" title="SKINDEEP"
-  src="https://player.vimeo.com/video/235115820?autopause=0&amp;controls=0&amp;title=0&amp;byline=0&amp;portrait=0&amp;dnt=1"
-  allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+<div id="video"><video id="vid" src="skindeep.mp4" preload="auto" playsinline></video></div>
 <div id="start">Touch to hear</div>
 <script>
 /*
@@ -51,7 +49,7 @@
     4 Myzel      im Boden: Pilzgeflecht, das im Dunkeln leuchtet
 
   Fassung für die Galerie V&V: vier Zustände zu je 3 Minuten, danach das Video
-  SKINDEEP (Vimeo, 1:41, mit eigenem Ton), dann wieder von vorne.
+  SKINDEEP (skindeep.mp4 im selben Ordner, 1:41, mit eigenem Ton), dann wieder von vorne.
   Während des Videos werden die Waldklänge ausgeblendet.
   Taste V spielt das Video sofort; Tippen während des Videos überspringt es.
   Tippen / → schaltet weiter: Lider → Flimmern → Rinde → Myzel → Video → Lider.
@@ -676,6 +674,7 @@ const startEl = document.getElementById('start');
 function firstTouch() {
   if (soundStarted || !soundReady) return false;
   startSound();
+  vid.muted = true; vid.play().then(() => { vid.pause(); vid.currentTime = 0; vid.muted = muted; }).catch(() => {});
   startEl.classList.add('off');
   return true;
 }
@@ -685,31 +684,29 @@ startEl.addEventListener('click', e => { e.stopPropagation(); firstTouch(); });
 const VIDEO_AFTER = 3;            // index of Myzel
 const VIDEO_SECONDS = 101;
 const videoEl = document.getElementById('video');
-let player = null, videoReady = false, videoPhase = false, videoGuard = null;
-
-function initVideo() {
-  if (!window.Vimeo) return;
-  player = new Vimeo.Player(document.getElementById('vimeo'));
-  player.ready().then(() => { videoReady = true; }).catch(() => {});
-  player.on('ended', endVideo);
-}
-{ const s = document.createElement('script');
-  s.src = 'https://player.vimeo.com/api/player.js'; s.async = true; s.onload = initVideo;
-  document.head.appendChild(s); }
+const vid = document.getElementById('vid');
+let videoReady = false, videoPhase = false, videoGuard = null;
+const player = vid;                                   // kept for the mute key below
+vid.addEventListener('canplaythrough', () => { videoReady = true; });
+vid.addEventListener('loadeddata', () => { videoReady = true; });
+vid.addEventListener('ended', () => endVideo());
+vid.addEventListener('error', () => { videoReady = false; console.warn('Video nicht geladen: skindeep.mp4'); });
 
 function forestVolume(v) { if (master) master.gain.setTargetAtTime(muted ? 0 : v, actx.currentTime, 0.8); }
 
 function startVideo() {
-  if (videoPhase || !player) return;
+  if (videoPhase || !videoReady) return;
   videoPhase = true;
   forestVolume(0);
   videoEl.classList.add('on');
-  player.setVolume(muted ? 0 : 1)
-    .then(() => player.setCurrentTime(0))
-    .then(() => player.play())
-    .catch(() => player.setVolume(0).then(() => player.play()).catch(endVideo));   // no sound allowed: play silently, forest stays audible
+  vid.currentTime = 0;
+  vid.muted = muted;
+  vid.play().catch(() => {                // sound not allowed: play silently, forest stays audible
+    vid.muted = true; forestVolume(1);
+    vid.play().catch(() => endVideo());
+  });
   clearTimeout(videoGuard);
-  videoGuard = setTimeout(endVideo, (VIDEO_SECONDS + 15) * 1000);              // in case 'ended' never arrives
+  videoGuard = setTimeout(endVideo, ((vid.duration || VIDEO_SECONDS) + 15) * 1000);
 }
 function endVideo() {
   if (!videoPhase) return;
@@ -718,7 +715,7 @@ function endVideo() {
   cur = activate(0); nxt = null; sceneT = 0;   // Lider wait behind the video
   forestVolume(1);
   videoEl.classList.remove('on');
-  setTimeout(() => { if (!videoPhase && player) player.pause().catch(() => {}); }, 3200);
+  setTimeout(() => { if (!videoPhase) vid.pause(); }, 3200);
 }
 
 // tap / arrow: Lider → Flimmern → Rinde → Myzel → Video → Lider
@@ -731,7 +728,7 @@ function stepForward() {
 // ── interface: almost none ───────────────────────────────────────
 const hint = document.getElementById('hint');
 const HELP = matchMedia('(pointer: coarse)').matches
-  ? 'Tippen  weiter (nach dem Myzel: Video)     Doppeltippen  Vollbild'
+  ? 'Tippen weiter  Doppeltippen Vollbild'
   : 'F  Vollbild     M  Ton     V  Video     →  nächster Zustand     1–4  Zustand wählen';
 let hintTimer = 0;
 function showHint(text, ms) {
@@ -758,7 +755,7 @@ window.addEventListener('dblclick', () => { clearTimeout(tapTimer); fullscreen()
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (!soundStarted) firstTouch();
-  if (k === 'm') { toggleMute(); if (player) player.setVolume(muted ? 0 : 1).catch(() => {}); if (videoPhase) forestVolume(0); }
+  if (k === 'm') { toggleMute(); vid.muted = muted; if (videoPhase && !vid.muted) forestVolume(0); }
   else if (k === 'v') startVideo();
   else if (k === 'f') fullscreen();
   else if (k === 'arrowright' || k === 'n') stepForward();

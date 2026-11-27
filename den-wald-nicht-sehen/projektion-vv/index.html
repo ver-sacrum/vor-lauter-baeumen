@@ -56,6 +56,7 @@
   Fassung für die Galerie V&V: vier Zustände zu je 3 Minuten, danach das Video
   SKINDEEP (skindeep.mp4 im selben Ordner, 1:41, mit eigenem Ton), dann wieder von vorne.
   Übergänge laufen über Schwarz: abblenden, kurz schwarz, aufblenden.
+  P / Leertaste (am Handy: Finger halten) pausiert alles.
   Während des Videos werden die Waldklänge ausgeblendet.
   Taste V spielt das Video sofort; Tippen während des Videos überspringt es.
   Tippen / → schaltet weiter: Lider → Flimmern → Rinde → Myzel → Video → Lider.
@@ -245,7 +246,18 @@ function fieldScene(def) {
       const c = L.ctx;
       c.globalCompositeOperation = 'source-over';
       c.imageSmoothingQuality = 'high';
-      c.drawImage(L.mid, 0, 0, L.w, L.h);
+      if (def.masked && L.res) {
+        // ground shows only where the residue mask allows it, on black
+        const m = L.mk.getContext('2d');
+        m.globalCompositeOperation = 'source-over';
+        m.clearRect(0, 0, L.mk.width, L.mk.height);
+        m.drawImage(L.mid, 0, 0);
+        m.globalCompositeOperation = 'destination-in';
+        m.drawImage(L.res, 0, 0);
+        c.fillStyle = '#000';
+        c.fillRect(0, 0, L.w, L.h);
+        c.drawImage(L.mk, 0, 0, L.w, L.h);
+      } else c.drawImage(L.mid, 0, 0, L.w, L.h);
       if (def.step) def.step(L, t, dt);
       c.globalCompositeOperation = 'source-over';
       c.globalAlpha = 1;
@@ -416,6 +428,7 @@ const Rinde = fieldScene({
 const MYC = ['109,255,224', '208,140,255', '150,200,255'];
 const Myzel = fieldScene({
   name: 'Myzel',
+  masked: true,
   ramps: [
     ['#010607', '#04161c', '#0a2e36', '#14505a', '#1e6670', '#2a7a80'],   // deep teal
     ['#020107', '#0d0622', '#22104a', '#34196a', '#44207c', '#542a8a'],   // violet
@@ -435,6 +448,10 @@ const Myzel = fieldScene({
   init(L) {
     const c = makeCanvas(L.w, L.h);
     L.tr = { c, ctx: c.getContext('2d'), w: L.w, h: L.h };
+    // residue: where threads have been, softened; starts empty (black ground)
+    L.res = makeCanvas(L.mid.width, L.mid.height);
+    L.mk = makeCanvas(L.mid.width, L.mid.height);
+    L.resT = 0;
     L.tips = []; L.seeds = []; L.timer = 0; L.id = 0;
     for (let i = 0; i < 6; i++) myzelRoot(L, R(0, 3));
   },
@@ -482,6 +499,17 @@ const Myzel = fieldScene({
     sweep(tr);
     const lc = L.ctx;
     lc.globalCompositeOperation = 'lighter';
+    // let fading threads leave a trace in the ground
+    L.resT += dt;
+    if (L.resT > 0.5) {
+      L.resT = 0;
+      const r = L.res.getContext('2d');
+      r.globalAlpha = 0.11;
+      r.filter = 'blur(12px)';
+      r.drawImage(tr.c, 0, 0, L.res.width, L.res.height);
+      r.filter = 'none';
+      r.globalAlpha = 1;
+    }
     lc.drawImage(tr.c, 0, 0);
     for (const sd of L.seeds) {
       const I = sd.I * smooth(0, sd.fadeIn, sd.age) * (1 - smooth(sd.life - 10, sd.life, sd.age))
@@ -531,8 +559,8 @@ function goTo(i, len) {
   cancelVideo();
   if (nxt) { cur = nxt; nxt = null; }
   nxt = activate(i); fadeT = 0; fadeLen = len;
-  showHint(SCENES[i].name, 3000);
 }
+function announce(i) { showHint(SCENES[i].name, 3500); }
 function resize() {
   W = cv.width = window.innerWidth;
   H = cv.height = window.innerHeight;
@@ -540,7 +568,9 @@ function resize() {
   cur = activate(i); nxt = null; sceneT = 0;
 }
 
+let paused = false;
 function frame(now) {
+  if (paused) { last = now; requestAnimationFrame(frame); return; }
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   T += dt; sceneT += dt;
   if (!nxt && !videoBusy && sceneT > DUR - FADE) {
@@ -553,7 +583,7 @@ function frame(now) {
     SCENES[nxt.i].step(nxt.L, T, dt);
     fadeT += dt;
     f = smooth(0, 1, fadeT / fadeLen);
-    if (fadeT >= fadeLen) { cur = nxt; nxt = null; sceneT = 0; f = 0; }
+    if (fadeT >= fadeLen) { cur = nxt; nxt = null; sceneT = 0; f = 0; announce(cur.i); }
   }
   ctx.globalAlpha = 1;
   ctx.drawImage(cur.L.c, 0, 0);
@@ -577,7 +607,7 @@ const SOUND_BASE = '../../sounds/';
 const ACFG = { minPlaySeconds: 90, crossfadeSeconds: 3 };
 let FAMS = [], order = [], opos = 0, lastFam = null;
 let actx = null, master = null, active = null, handover = null;
-let soundReady = false, soundStarted = false, muted = false, fails = 0;
+let soundReady = false, soundStarted = false, muted = false, fails = 0, handoverAt = 0, handoverLeft = 0;
 
 function buildFamilies(names) {
   const map = new Map();
@@ -651,7 +681,9 @@ async function playNext(first) {
   active = { src, gain: g };
   prepareNext();
   clearTimeout(handover);
-  handover = setTimeout(() => playNext(false), Math.max(500, (playFor - fade) * 1000));
+  const wait = Math.max(500, (playFor - fade) * 1000);
+  handoverAt = performance.now() + wait;
+  handover = setTimeout(() => playNext(false), wait);
 }
 
 Promise.all([
@@ -682,6 +714,7 @@ function firstTouch() {
   startSound();
   vid.muted = true; vid.play().then(() => { vid.pause(); vid.currentTime = 0; vid.muted = muted; }).catch(() => {});
   startEl.classList.add('off');
+  setTimeout(() => { if (!nxt && !videoBusy) announce(cur.i); }, 1200);
   return true;
 }
 startEl.addEventListener('click', e => { e.stopPropagation(); firstTouch(); });
@@ -716,7 +749,7 @@ function startVideo() {
   clearLater();
   black(true, 4);                       // Myzel fades to black
   forestVolume(0, 1.3);                 // forest sound follows the image down
-  later(() => {                         // after 4 s down + 1.5 s of black
+  later(() => {                         // after 4 s down + 0.5 s of black
     videoEl.classList.add('on');
     vid.currentTime = 0;
     vid.muted = muted;
@@ -725,7 +758,7 @@ function startVideo() {
       vid.play().catch(() => endVideo());
     });
     later(() => black(false, 3), 250);  // video fades up
-  }, 5500);
+  }, 4500);
   clearTimeout(videoGuard);
   videoGuard = setTimeout(endVideo, ((vid.duration || VIDEO_SECONDS) + 25) * 1000);
 }
@@ -741,7 +774,7 @@ function endVideo() {
     later(() => {
       black(false, 5);                  // Lider rise slowly out of the dark
       forestVolume(1, 2);
-      later(() => { videoBusy = false; }, 5000);
+      later(() => { videoBusy = false; announce(0); }, 5000);
     }, 1200);
   }, 2700);
 }
@@ -751,6 +784,25 @@ function cancelVideo() {                // for jumping to a state directly (keys
   videoBusy = videoPhase = false;
   vid.pause(); videoEl.classList.remove('on');
   black(false, 1); forestVolume(1);
+}
+
+// pause: image, forest sound and video all hold still
+function togglePause() {
+  paused = !paused;
+  if (paused) {
+    if (actx) actx.suspend();
+    clearTimeout(handover); handoverLeft = Math.max(500, handoverAt - performance.now());
+    if (videoPhase && !vid.paused) { vid.pause(); clearTimeout(videoGuard); }
+    hint.textContent = 'Pause'; hint.classList.remove('off'); clearTimeout(hintTimer);
+  } else {
+    if (actx) actx.resume();
+    if (soundStarted && handoverLeft) { handoverAt = performance.now() + handoverLeft; handover = setTimeout(() => playNext(false), handoverLeft); }
+    if (videoPhase && videoEl.classList.contains('on')) {
+      vid.play().catch(() => {});
+      videoGuard = setTimeout(endVideo, ((vid.duration || VIDEO_SECONDS) - vid.currentTime + 25) * 1000);
+    }
+    showHint('Weiter', 1500);
+  }
 }
 
 // tap / arrow: Lider → Flimmern → Rinde → Myzel → Video → Lider
@@ -763,8 +815,8 @@ function stepForward() {
 // ── interface: almost none ───────────────────────────────────────
 const hint = document.getElementById('hint');
 const HELP = matchMedia('(pointer: coarse)').matches
-  ? 'Tippen  weiter (nach dem Myzel: Video)     Doppeltippen  Vollbild'
-  : 'F  Vollbild     M  Ton     V  Video     →  nächster Zustand     1–4  Zustand wählen';
+  ? 'Tippen  weiter     Doppeltippen  Vollbild     Halten  Pause'
+  : 'F  Vollbild     P  Pause     M  Ton     V  Video     →  weiter     1–4  Zustand';
 let hintTimer = 0;
 function showHint(text, ms) {
   hint.textContent = text; hint.classList.remove('off');
@@ -780,8 +832,17 @@ window.addEventListener('mousemove', () => {
   clearTimeout(cursorTimer); cursorTimer = setTimeout(() => document.body.classList.add('nocursor'), 2500);
 });
 let tapTimer = 0;
+let pressTimer = 0, pressed = false;
+window.addEventListener('touchstart', () => {
+  pressed = false; clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => { if (soundStarted) { pressed = true; togglePause(); } }, 650);
+}, { passive: true });
+window.addEventListener('touchend', () => clearTimeout(pressTimer));
+window.addEventListener('touchmove', () => clearTimeout(pressTimer), { passive: true });
 window.addEventListener('click', () => {
+  if (pressed) { pressed = false; return; }      // the long press already paused
   if (firstTouch()) return;
+  if (paused) { togglePause(); return; }         // a tap during pause resumes
   if (videoBusy) { endVideo(); return; }
   clearTimeout(tapTimer);
   tapTimer = setTimeout(stepForward, 300);
@@ -790,6 +851,8 @@ window.addEventListener('dblclick', () => { clearTimeout(tapTimer); fullscreen()
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (!soundStarted) firstTouch();
+  if (k === 'p' || k === ' ') { e.preventDefault(); if (soundStarted) togglePause(); return; }
+  if (paused && k !== 'f') return;
   if (k === 'm') { toggleMute(); vid.muted = muted; if (videoBusy && !vid.muted) forestVolume(0); }
   else if (k === 'v') startVideo();
   else if (k === 'f') fullscreen();
@@ -811,4 +874,4 @@ requestAnimationFrame(frame);
 }
 </script>
 </body>
-</html>
+</html> 

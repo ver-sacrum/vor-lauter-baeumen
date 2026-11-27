@@ -27,6 +27,21 @@
   #black { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity 4s ease-in-out; pointer-events: none; z-index: 3; }
   #black.on { opacity: 1; }
   #hint { z-index: 5; }
+  #card {
+    position: fixed; inset: 0; z-index: 4; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+    color: rgba(255,255,255,.92); text-align: center;
+    text-shadow: 0 0 18px rgba(0,0,0,.45), 0 0 3px rgba(0,0,0,.3);
+    opacity: 0; transition: opacity 2.5s ease-in-out;
+  }
+  #card.on { opacity: 1; }
+  #card.schwarz { color: rgba(0,0,0,.88); text-shadow: 0 0 18px rgba(255,255,255,.35), 0 0 3px rgba(255,255,255,.25); }
+  #card { gap: 5vh; }
+  #card .small { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: .14em; font-size: min(2vw, 3.6vh); }
+  #card .title {                         /* same face as "Touch to hear" */
+    font: 300 min(4.4vw, 8vh)/1 'Inconsolata', ui-monospace, Menlo, monospace;
+    letter-spacing: .28em; text-transform: uppercase; margin-right: -.28em;
+  }
   #start { z-index: 6; }
   #video.on { opacity: 1; }
   #video video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
@@ -38,6 +53,11 @@
 <div id="hint"></div>
 <div id="video"><video id="vid" src="skindeep.mp4" preload="auto" playsinline></video></div>
 <div id="black"></div>
+<div id="card">
+  <div class="small">Veresa Eybl</div>
+  <div class="title">Den Wald nicht sehen</div>
+  <div class="small">V&amp;V 28.11.2026</div>
+</div>
 <div id="start">Touch to hear</div>
 <script>
 /*
@@ -57,6 +77,8 @@
   SKINDEEP (skindeep.mp4 im selben Ordner, 1:41, mit eigenem Ton), dann wieder von vorne.
   Übergänge laufen über Schwarz: abblenden, kurz schwarz, aufblenden.
   P / Leertaste (am Handy: Finger halten) pausiert alles.
+  Zu Beginn jedes Durchlaufs (wenn die Lider auftauchen) erscheint der Titeltext
+  aus <div id="card"> für etwa 8 Sekunden.
   Während des Videos werden die Waldklänge ausgeblendet.
   Taste V spielt das Video sofort; Tippen während des Videos überspringt es.
   Tippen / → schaltet weiter: Lider → Flimmern → Rinde → Myzel → Video → Lider.
@@ -76,6 +98,10 @@
 */
 {
 'use strict';
+
+// ── Titeltext: Farbe ─────────────────────────────────────────────
+// 'weiss' oder 'schwarz'. Zum Ausprobieren ohne Code: ?titel=schwarz an die Adresse hängen.
+const TITELFARBE = 'weiss';
 
 const qs = new URLSearchParams(location.search);
 const TAU = Math.PI * 2;
@@ -561,6 +587,15 @@ function goTo(i, len) {
   nxt = activate(i); fadeT = 0; fadeLen = len;
 }
 function announce(i) { showHint(SCENES[i].name, 3500); }
+// title card at the start of each round, as the Lider appear
+const cardEl = document.getElementById('card');
+cardEl.classList.toggle('schwarz', (qs.get('titel') || TITELFARBE) === 'schwarz');
+let cardTimer = 0;
+function showCard() {
+  cardEl.classList.add('on');
+  clearTimeout(cardTimer);
+  cardTimer = setTimeout(() => cardEl.classList.remove('on'), 8000);
+}
 function resize() {
   W = cv.width = window.innerWidth;
   H = cv.height = window.innerHeight;
@@ -575,7 +610,7 @@ function frame(now) {
   T += dt; sceneT += dt;
   if (!nxt && !videoBusy && sceneT > DUR - FADE) {
     if (cur.i === VIDEO_AFTER && videoReady) { if (sceneT > DUR) startVideo(); }
-    else { nxt = activate((cur.i + 1) % SCENES.length); fadeT = 0; fadeLen = FADE; }
+    else { nxt = activate((cur.i + 1) % SCENES.length); fadeT = 0; fadeLen = FADE; if (nxt.i === 0) showCard(); }
   }
   SCENES[cur.i].step(cur.L, T, dt);
   let f = 0;
@@ -715,6 +750,7 @@ function firstTouch() {
   vid.muted = true; vid.play().then(() => { vid.pause(); vid.currentTime = 0; vid.muted = muted; }).catch(() => {});
   startEl.classList.add('off');
   setTimeout(() => { if (!nxt && !videoBusy) announce(cur.i); }, 1200);
+  if (cur.i === 0) setTimeout(showCard, 800);
   return true;
 }
 startEl.addEventListener('click', e => { e.stopPropagation(); firstTouch(); });
@@ -773,6 +809,7 @@ function endVideo() {
     cur = activate(0); nxt = null; sceneT = 0;   // Lider, waiting behind the black
     later(() => {
       black(false, 5);                  // Lider rise slowly out of the dark
+      showCard();
       forestVolume(1, 2);
       later(() => { videoBusy = false; announce(0); }, 5000);
     }, 1200);

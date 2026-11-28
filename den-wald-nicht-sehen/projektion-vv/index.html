@@ -683,6 +683,26 @@ async function loadBuffer(file) {
   return p;
 }
 
+// ── loudness: only loud clips are turned down, nothing is raised.
+//    Clips louder than CEILING_DB are brought most of the way down to it;
+//    quieter clips play as recorded. A limiter catches any remaining peaks.
+const CEILING_DB = -26;     // clips above this average level are turned down (dBFS)
+const NORM_AMOUNT = 0.75;   // how far down: 0 = not at all, 1 = exactly to the ceiling
+const levelOf = new WeakMap();
+function loudnessGain(buf) {
+  if (levelOf.has(buf)) return levelOf.get(buf);
+  let sum = 0, n = 0;
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i += 16) { sum += d[i] * d[i]; n++; }
+  }
+  const db = 10 * Math.log10(sum / Math.max(1, n) + 1e-12);
+  const adj = Math.min(0, (CEILING_DB - db) * NORM_AMOUNT);   // never positive: nothing is raised
+  const g = Math.pow(10, adj / 20);
+  levelOf.set(buf, g);
+  return g;
+}
+
 let upcoming = null;   // the next clip, fetched while the current one plays
 function prepareNext() { const fam = nextFam(), file = pickFile(fam); upcoming = { fam, file, buf: loadBuffer(file) }; }
 
@@ -704,8 +724,9 @@ async function playNext(first) {
   const now = actx.currentTime;
   const g = actx.createGain();
   g.connect(master);
-  g.gain.setValueAtTime(first ? 1 : 0, now);
-  if (!first) g.gain.linearRampToValueAtTime(1, now + fade);
+  const level = loudnessGain(buf);
+  g.gain.setValueAtTime(first ? level : 0, now);
+  if (!first) g.gain.linearRampToValueAtTime(level, now + fade);
   const src = actx.createBufferSource();
   src.buffer = buf; src.loop = fam.loops; src.connect(g);
   src.start(now); src.stop(now + playFor + fade);
@@ -734,7 +755,11 @@ async function startSound() {
   soundStarted = true;
   actx = new (window.AudioContext || window.webkitAudioContext)();
   if (actx.state === 'suspended') await actx.resume();
-  master = actx.createGain(); master.connect(actx.destination);
+  master = actx.createGain();
+  const limiter = actx.createDynamicsCompressor();
+  limiter.threshold.value = -6; limiter.knee.value = 6; limiter.ratio.value = 12;
+  limiter.attack.value = 0.003; limiter.release.value = 0.25;
+  master.connect(limiter); limiter.connect(actx.destination);
   playNext(true);
 }
 function toggleMute() {
@@ -911,4 +936,4 @@ requestAnimationFrame(frame);
 }
 </script>
 </body>
-</html> 
+  </html> 
